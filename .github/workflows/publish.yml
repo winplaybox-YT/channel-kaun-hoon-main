@@ -1,0 +1,67 @@
+name: publish
+on:
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch:
+    inputs:
+      date: { description: "IST date YYYY-MM-DD (default current publish window)", required: false }
+permissions:
+  contents: read
+jobs:
+  due:
+    runs-on: ubuntu-latest
+    outputs:
+      slots: ${{ steps.slots.outputs.slots }}
+      count: ${{ steps.slots.outputs.count }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version: 20 }
+      - run: npm ci --no-audit --no-fund
+      - id: slots
+        env:
+          DATE: ${{ inputs.date }}
+          PUBLISH_MODE: ${{ vars.PUBLISH_MODE || 'dry' }}
+        run: |
+          args=()
+          if [ -n "$DATE" ]; then args+=(--date "$DATE"); fi
+          slots="$(npm run -s due -- "${args[@]}")"
+          echo "slots=$slots" >> "$GITHUB_OUTPUT"
+          echo "count=$(jq '.include | length' <<<"$slots")" >> "$GITHUB_OUTPUT"
+  render:
+    needs: due
+    if: needs.due.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.due.outputs.slots) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version: 20 }
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: { python-version: "3.12" }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-core
+      - run: python -m pip install kokoro-onnx==0.4.9 soundfile==0.13.1
+      - run: npm ci --no-audit --no-fund
+      - run: npm run private
+        env:
+          WINPLAYBOX_PRIVATE_TOKEN: ${{ secrets.WINPLAYBOX_PRIVATE_TOKEN }}
+      - run: npm run post -- --channel "$CHANNEL" --date "$DATE" --slot "$SLOT"
+        env:
+          CHANNEL: ${{ matrix.channel }}
+          DATE: ${{ matrix.date }}
+          SLOT: ${{ matrix.slot }}
+          PUBLISH_MODE: ${{ vars.PUBLISH_MODE || 'dry' }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dry-${{ matrix.channel }}-post-${{ matrix.n }}
+          path: |
+            output/*/*.mp4
+            output/*/*.meta.json
+            output/*/*.answer.json
+            output/*/*.manifest.json
+          retention-days: 7
